@@ -3,6 +3,11 @@ import 'package:camera/camera.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+// Backend API configuration
+const String baseUrl = 'http://localhost:8000';
 
 late List<CameraDescription> cameras;
 
@@ -86,12 +91,41 @@ class CulturalScreen extends StatefulWidget {
 class _CulturalScreenState extends State<CulturalScreen> {
   final TextEditingController _controller = TextEditingController();
   String _response = '';
+  bool _isLoading = false;
 
-  void _askQuestion() {
-    // TODO: Integrate with backend
+  Future<void> _askQuestion() async {
+    if (_controller.text.isEmpty) return;
+
     setState(() {
-      _response = 'This is a placeholder response for: ${_controller.text}';
+      _isLoading = true;
     });
+
+    try {
+      // TODO: Integrate with backend
+      final response = await http.post(
+        Uri.parse('$baseUrl/cultural-qa'),
+        body: {'question': _controller.text},
+      );
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        setState(() {
+          _response = data['answer'];
+        });
+      } else {
+        setState(() {
+          _response = 'Error: ${response.statusCode} - ${response.body}';
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _response = 'Error connecting to backend: $e';
+      });
+    } finally {
+      setState(() {
+        _isLoading = false;
+      });
+    }
   }
 
   @override
@@ -110,7 +144,12 @@ class _CulturalScreenState extends State<CulturalScreen> {
               ),
             ),
             const SizedBox(height: 20),
-            ElevatedButton(onPressed: _askQuestion, child: const Text('Ask')),
+            ElevatedButton(
+              onPressed: _isLoading ? null : _askQuestion,
+              child: _isLoading
+                  ? const CircularProgressIndicator(color: Colors.white)
+                  : const Text('Ask'),
+            ),
             const SizedBox(height: 20),
             Text(_response),
           ],
@@ -203,6 +242,9 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> {
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
+  bool _isProcessing = false;
+  String _extractedText = '';
+  String _qaAnswer = '';
 
   @override
   void initState() {
@@ -217,34 +259,115 @@ class _CameraScreenState extends State<CameraScreen> {
     super.dispose();
   }
 
+  Future<void> _processImage() async {
+    if (_isProcessing) return;
+
+    setState(() {
+      _isProcessing = true;
+      _extractedText = '';
+      _qaAnswer = '';
+    });
+
+    try {
+      await _initializeControllerFuture;
+      final image = await _controller.takePicture();
+
+      // TODO: Add image upload to backend
+      setState(() {
+        _extractedText =
+            'Image captured: ${image.path}\n\nBackend integration coming soon...';
+        _isProcessing = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Image processed successfully!')),
+      );
+    } catch (e) {
+      setState(() {
+        _isProcessing = false;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Error processing image: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Camera Mode')),
-      body: FutureBuilder<void>(
-        future: _initializeControllerFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.done) {
-            return CameraPreview(_controller);
-          } else {
-            return const Center(child: CircularProgressIndicator());
-          }
-        },
+      body: Column(
+        children: [
+          // Camera preview
+          Expanded(
+            flex: 2,
+            child: FutureBuilder<void>(
+              future: _initializeControllerFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.done) {
+                  return Stack(
+                    children: [
+                      CameraPreview(_controller),
+                      if (_isProcessing)
+                        Container(
+                          color: Colors.black54,
+                          child: const Center(
+                            child: CircularProgressIndicator(),
+                          ),
+                        ),
+                    ],
+                  );
+                } else {
+                  return const Center(child: CircularProgressIndicator());
+                }
+              },
+            ),
+          ),
+
+          // Results area
+          if (_extractedText.isNotEmpty)
+            Expanded(
+              flex: 1,
+              child: Container(
+                color: Colors.grey[100],
+                padding: const EdgeInsets.all(16),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Extracted Text:',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(_extractedText),
+                      if (_qaAnswer.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Q&A Answer:',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(_qaAnswer),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () async {
-          try {
-            await _initializeControllerFuture;
-            final image = await _controller.takePicture();
-            // TODO: Process the image
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Image captured: ${image.path}')),
-            );
-          } catch (e) {
-            print(e);
-          }
-        },
-        child: const Icon(Icons.camera_alt),
+        onPressed: _isProcessing ? null : _processImage,
+        child: _isProcessing
+            ? const CircularProgressIndicator(color: Colors.white)
+            : const Icon(Icons.camera_alt),
       ),
     );
   }
